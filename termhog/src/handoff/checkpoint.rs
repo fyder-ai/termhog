@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::render::{self, Remainder, Resumer};
+use crate::render::{self, Remainder, Rendered, Resumer, Sink, Viewport};
 use crate::upload::spool::Spool;
 use crate::upload::{self, Config, Ending, Leftovers};
 use crate::util::write_json_line;
@@ -43,6 +43,11 @@ struct Header {
     config: Config,
     started: bool,
     ending: Option<Ending>,
+    /// Saved by older versions without these.
+    #[serde(default)]
+    viewport: Option<Viewport>,
+    #[serde(default)]
+    resizes: Vec<Viewport>,
 }
 
 /// Write a checkpoint of `leftovers`, and of `render` if it's unfinished.
@@ -57,6 +62,8 @@ pub fn write(
         config: config.clone(),
         started: leftovers.started,
         ending: leftovers.ending,
+        viewport: leftovers.viewport,
+        resizes: leftovers.resizes.clone(),
     };
     write_json_line(out, &Line::Checkpoint(header))?;
     // Each event is spliced in as spooled, since parsing them all again
@@ -95,7 +102,11 @@ pub fn load(input: impl BufRead) -> Option<Loaded> {
     }
     // Rendered events go after the saved ones, into the same spool.
     let spool = Arc::new(Mutex::new(Spool::new().ok()?));
-    let mut resumer = Resumer::new(spool_sink(&spool));
+    let viewports = Arc::new(Mutex::new(Vec::new()));
+    let mut resumer = Resumer::new(Box::new(Resumed {
+        spool: Arc::clone(&spool),
+        viewports: Arc::clone(&viewports),
+    }));
     for line in lines {
         match serde_json::from_str(&line.ok()?) {
             Ok(Line::Event { event }) => lock(&spool).push(&event).ok()?,
@@ -108,11 +119,16 @@ pub fn load(input: impl BufRead) -> Option<Loaded> {
     let spool = Arc::into_inner(spool)?
         .into_inner()
         .unwrap_or_else(PoisonError::into_inner);
-    let leftovers = Leftovers {
+    let mut leftovers = Leftovers {
         spool,
         started: header.started,
         ending: header.ending,
+        viewport: header.viewport,
+        resizes: header.resizes,
     };
+    for viewport in lock(&viewports).drain(..) {
+        leftovers.viewport(viewport);
+    }
     Some(Loaded {
         config: header.config,
         leftovers,
@@ -120,16 +136,26 @@ pub fn load(input: impl BufRead) -> Option<Loaded> {
     })
 }
 
-/// A sink adding rendered events to `spool`.
-fn spool_sink(spool: &Arc<Mutex<Spool>>) -> render::Sink {
-    let spool = Arc::clone(spool);
-    Box::new(move |event| {
-        let _ = upload::spool_event(&mut lock(&spool), event);
-    })
+/// Where a resumed render goes: its events into the spool, after the saved
+/// ones, and the sizes it's resized to alongside.
+struct Resumed {
+    spool: Arc<Mutex<Spool>>,
+    viewports: Arc<Mutex<Vec<Viewport>>>,
 }
 
-fn lock(spool: &Mutex<Spool>) -> MutexGuard<'_, Spool> {
-    spool.lock().unwrap_or_else(PoisonError::into_inner)
+impl Sink for Resumed {
+    fn send(&mut self, rendered: Rendered) {
+        match rendered {
+            Rendered::Replay(event) => {
+                let _ = upload::spool_event(&mut lock(&self.spool), event);
+            }
+            Rendered::Viewport(viewport) => lock(&self.viewports).push(viewport),
+        }
+    }
+}
+
+fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]
@@ -159,6 +185,15 @@ mod tests {
             duration_ms: 5,
             at: 9,
         });
+        let size = |at, cols| Viewport {
+            at,
+            cols,
+            rows: 24,
+            width: cols as u32 * 8,
+            height: 24 * 16,
+        };
+        leftovers.viewport(size(1, 80));
+        leftovers.viewport(size(6, 100));
         let mut out = Vec::new();
         write(&mut out, &config, &mut leftovers, None).unwrap();
         // A line from a newer version, and a render line without its screen.
@@ -169,6 +204,8 @@ mod tests {
         assert_eq!(loaded.config.session_id, "sid");
         assert!(!loaded.rendered);
         assert_eq!(loaded.leftovers.ending.unwrap().exit_code, 3);
+        assert_eq!(loaded.leftovers.viewport, Some(size(1, 80)));
+        assert_eq!(loaded.leftovers.resizes, [size(6, 100)]);
         let mut spool = loaded.leftovers.spool;
         let batch = spool.peek(usize::MAX).unwrap().unwrap();
         assert_eq!(batch.events, [json!({ "type": 4, "timestamp": 7 })]);

@@ -149,12 +149,7 @@ pub fn spawn(settings: TermHog, command: &mut HogCommand) -> Result<Recording> {
         upload::replay_url(&settings.resolved_ui_host(), &settings.api_key, &session_id);
     let config = upload_config(&settings, command, session_id);
     let (upload_tx, upload_handle) = upload::start(config.clone(), spool);
-    let sink = {
-        let upload_tx = upload_tx.clone();
-        Box::new(move |event| {
-            let _ = upload_tx.send(upload::Msg::Event(event));
-        })
-    };
+    let sink = Box::new(upload_tx.clone());
     let probed = attachment.as_ref().is_some_and(|a| a.probed);
     let on_panic = config.on_panic();
     let (feed, render_handle) = render::start((cols, rows), probed, backlog, sink, on_panic);
