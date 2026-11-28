@@ -26,7 +26,7 @@ pub use backlog::Backlog;
 use backlog::Chunk;
 pub use remainder::{Remainder, Resumer, Saved};
 use screen::Screen;
-pub use screen::Sink;
+pub use screen::{Rendered, Sink, Viewport};
 
 /// Frame length in milliseconds: changes within one are sent together,
 /// coalescing bursty output to a human-perceptible rate.
@@ -144,7 +144,7 @@ pub fn start(
     (cols, rows): (u16, u16),
     probed: bool,
     backlog: Backlog,
-    sink: Sink,
+    sink: Box<dyn Sink>,
     on_panic: impl FnOnce(String) + Send + 'static,
 ) -> (Feed, JoinHandle<Option<Option<Remainder>>>) {
     let (tx, rx) = unbounded();

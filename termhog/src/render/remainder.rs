@@ -106,12 +106,12 @@ impl Remainder {
 /// sending its events to a sink.
 pub struct Resumer {
     /// The sink, until the screen line arrives and takes it.
-    sink: Option<Sink>,
+    sink: Option<Box<dyn Sink>>,
     screen: Option<Screen>,
 }
 
 impl Resumer {
-    pub fn new(sink: Sink) -> Resumer {
+    pub fn new(sink: Box<dyn Sink>) -> Resumer {
         Resumer {
             sink: Some(sink),
             screen: None,
@@ -139,7 +139,7 @@ impl Resumer {
 
 impl State {
     /// The screen this state was saved from, sent as a keyframe.
-    fn restore(self, sink: Sink) -> Screen {
+    fn restore(self, sink: Box<dyn Sink>) -> Screen {
         let proj = Projector::new(self.cols, self.rows, self.theme, Some(self.cell));
         let emu = Emulator::restore(self.cols, self.rows, &self.dump);
         Screen::resumed(emu, proj, self.now, sink)
