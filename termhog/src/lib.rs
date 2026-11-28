@@ -193,6 +193,7 @@ pub struct TermHog {
     pub(crate) ui_host: Option<String>,
     pub(crate) distinct_id: Option<String>,
     pub(crate) session_id: Option<String>,
+    pub(crate) properties: serde_json::Map<String, serde_json::Value>,
     pub(crate) reporter: Option<Arc<dyn Reporter>>,
     pub(crate) fallback_size: (u16, u16),
     pub(crate) finish_timeout: Option<Duration>,
@@ -209,6 +210,7 @@ impl TermHog {
             ui_host: None,
             distinct_id: None,
             session_id: None,
+            properties: serde_json::Map::new(),
             reporter: None,
             fallback_size: (80, 24),
             finish_timeout: None,
@@ -242,6 +244,18 @@ impl TermHog {
     /// fresh UUIDv7.
     pub fn session_id(mut self, id: impl Into<String>) -> TermHog {
         self.session_id = Some(id.into());
+        self
+    }
+
+    /// A property sent with every analytics event the recording sends, like
+    /// posthog-js's `register`. Replay snapshots don't carry it, and TermHog's
+    /// own properties win over one of the same name.
+    pub fn property(
+        mut self,
+        key: impl Into<String>,
+        value: impl Into<serde_json::Value>,
+    ) -> TermHog {
+        self.properties.insert(key.into(), value.into());
         self
     }
 
@@ -349,6 +363,7 @@ impl std::fmt::Debug for TermHog {
             .field("ui_host", &self.ui_host)
             .field("distinct_id", &self.distinct_id)
             .field("session_id", &self.session_id)
+            .field("properties", &self.properties)
             .field("fallback_size", &self.fallback_size);
         #[cfg(any(windows, doc))]
         f.field("executable_dir", &self.executable_dir);

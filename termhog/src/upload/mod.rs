@@ -50,6 +50,10 @@ pub struct Config {
     pub person_profile: bool,
     pub session_id: String,
     pub command: String,
+    /// The caller's properties for every analytics event. Saved by older
+    /// versions without them.
+    #[serde(default)]
+    pub properties: serde_json::Map<String, Value>,
     /// When the recording started, in epoch milliseconds.
     pub started_at: u64,
     /// Where non-fatal upload problems are reported, if set. Nobody would

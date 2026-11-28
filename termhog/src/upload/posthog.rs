@@ -59,26 +59,34 @@ pub fn send_analytics(
     config: &Config,
     event: &str,
     at: u64,
-    mut properties: Value,
+    properties: Value,
 ) -> Result<(), PostError> {
-    if let Some(obj) = properties.as_object_mut() {
-        obj.insert("$session_id".into(), json!(config.session_id));
-        obj.insert("$lib".into(), json!(LIB_NAME));
-        obj.insert("$lib_version".into(), json!(LIB_VERSION));
-        obj.insert(
-            "$process_person_profile".into(),
-            json!(config.person_profile),
-        );
+    let payload = analytics_payload(config, event, at, properties);
+    let body = gzip(&serde_json::to_vec(&payload).unwrap_or_default());
+    post(client, &endpoint(config, "/i/v0/e/"), body)
+}
+
+/// An analytics event: the caller's properties, overridden by the event's
+/// own, then by the ones linking it to the recording.
+fn analytics_payload(config: &Config, event: &str, at: u64, properties: Value) -> Value {
+    let mut merged = config.properties.clone();
+    if let Value::Object(own) = properties {
+        merged.extend(own);
     }
-    let payload = json!({
+    merged.insert("$session_id".into(), json!(config.session_id));
+    merged.insert("$lib".into(), json!(LIB_NAME));
+    merged.insert("$lib_version".into(), json!(LIB_VERSION));
+    merged.insert(
+        "$process_person_profile".into(),
+        json!(config.person_profile),
+    );
+    json!({
         "api_key": config.api_key,
         "event": event,
         "distinct_id": config.distinct_id,
         "timestamp": at.to_string(),
-        "properties": properties,
-    });
-    let body = gzip(&serde_json::to_vec(&payload).unwrap_or_default());
-    post(client, &endpoint(config, "/i/v0/e/"), body)
+        "properties": merged,
+    })
 }
 
 /// The replay deep link, built as posthog-js does: the public token sits
@@ -210,6 +218,7 @@ mod tests {
             person_profile: false,
             session_id: "sid".into(),
             command: "true".into(),
+            properties: Default::default(),
             started_at: 0,
             reporter: None,
         }
@@ -233,6 +242,21 @@ mod tests {
         // Events other than snapshots and mutations are left alone.
         let meta = json!({ "type": 4, "data": { "width": 1 }, "timestamp": 5 });
         assert_eq!(compress_event(Event::Other(meta.clone())), meta);
+    }
+
+    #[test]
+    fn analytics_events_carry_the_callers_properties_under_their_own() {
+        let mut config = config();
+        config.properties.insert("surface".into(), json!("cli"));
+        config.properties.insert("command".into(), json!("theirs"));
+        config
+            .properties
+            .insert("$session_id".into(), json!("theirs"));
+        let payload = analytics_payload(&config, "term_start", 1, json!({ "command": "ls" }));
+        let props = &payload["properties"];
+        assert_eq!(props["surface"], "cli");
+        assert_eq!(props["command"], "ls");
+        assert_eq!(props["$session_id"], "sid");
     }
 
     #[test]
