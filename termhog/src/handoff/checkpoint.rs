@@ -147,6 +147,7 @@ mod tests {
             person_profile: false,
             session_id: "sid".into(),
             command: "true".into(),
+            properties: Default::default(),
             started_at: 1,
             reporter: None,
         };

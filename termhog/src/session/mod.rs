@@ -214,6 +214,7 @@ fn upload_config(settings: &TermHog, command: &HogCommand, session_id: String) -
         person_profile: settings.distinct_id.is_some(),
         session_id,
         command: command.display(),
+        properties: settings.properties.clone(),
         started_at: epoch_ms(),
         reporter: settings.reporter.clone(),
     }
