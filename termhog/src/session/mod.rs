@@ -216,6 +216,7 @@ fn upload_config(settings: &TermHog, command: &HogCommand, session_id: String) -
         command: command.display(),
         properties: settings.properties.clone(),
         started_at: epoch_ms(),
+        extra_root_certs: settings.extra_root_certs.clone(),
         reporter: settings.reporter.clone(),
     }
 }

@@ -22,6 +22,7 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ureq::Agent;
+use ureq::tls::{Certificate, PemItem, RootCerts, TlsConfig, parse_pem};
 
 use crate::render::rrweb::Event;
 use crate::util::spawn_recorder;
@@ -56,6 +57,10 @@ pub struct Config {
     pub properties: serde_json::Map<String, Value>,
     /// When the recording started, in epoch milliseconds.
     pub started_at: u64,
+    /// PEM certificates trusted on top of the Mozilla roots. Saved by older
+    /// versions without them.
+    #[serde(default)]
+    pub extra_root_certs: Vec<String>,
     /// Where non-fatal upload problems are reported, if set. Nobody would
     /// see the problems of an upload finished elsewhere, so it isn't saved.
     #[serde(skip)]
@@ -239,10 +244,7 @@ fn intake(config: &Config, shared: &Shared, rx: Receiver<Msg>) {
 /// sent, or until it's handed off or `give_up_at` passes. Failures are
 /// retried with backoff.
 fn upload_loop(config: &Config, shared: &Shared, give_up_at: Option<Instant>) {
-    let client: Agent = Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(10)))
-        .build()
-        .into();
+    let client = agent(config);
     let expired = || give_up_at.is_some_and(|t| Instant::now() >= t);
     let mut started = shared.lock().work.as_ref().is_none_or(|w| w.started);
 
@@ -326,6 +328,29 @@ fn upload_loop(config: &Config, shared: &Shared, give_up_at: Option<Instant>) {
         });
         analytics(&client, config, "term_end", ending.at, properties);
     }
+}
+
+/// The HTTP client uploads go through, trusting `config`'s extra roots
+/// alongside the Mozilla ones when it has any.
+fn agent(config: &Config) -> Agent {
+    let builder = Agent::config_builder().timeout_global(Some(Duration::from_secs(10)));
+    if config.extra_root_certs.is_empty() {
+        return builder.build().into();
+    }
+    let mozilla = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+        .iter()
+        .map(|der| Certificate::from_der(der).to_owned());
+    let extra = config
+        .extra_root_certs
+        .iter()
+        .flat_map(|pem| parse_pem(pem.as_bytes()))
+        .filter_map(|item| match item {
+            Ok(PemItem::Certificate(cert)) => Some(cert),
+            _ => None,
+        });
+    let roots = RootCerts::from(mozilla.chain(extra));
+    let tls = TlsConfig::builder().root_certs(roots).build();
+    builder.tls_config(tls).build().into()
 }
 
 /// Send `term_start`, which shows the recording in the replay list and links

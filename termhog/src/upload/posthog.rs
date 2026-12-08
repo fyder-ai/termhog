@@ -220,6 +220,7 @@ mod tests {
             command: "true".into(),
             properties: Default::default(),
             started_at: 0,
+            extra_root_certs: Vec::new(),
             reporter: None,
         }
     }

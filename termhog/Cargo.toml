@@ -24,6 +24,7 @@ tempfile = "3"
 thiserror = "2"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 uuid = { version = "1.6", features = ["v4", "v7"] }
+webpki-root-certs = "1"
 
 [build-dependencies]
 # Verify and unpack Microsoft's ConPTY package for Windows targets (build.rs).

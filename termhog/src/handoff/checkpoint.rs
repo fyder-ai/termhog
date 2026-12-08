@@ -149,6 +149,7 @@ mod tests {
             command: "true".into(),
             properties: Default::default(),
             started_at: 1,
+            extra_root_certs: Vec::new(),
             reporter: None,
         };
         let mut spool = Spool::new().unwrap();

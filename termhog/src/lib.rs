@@ -195,6 +195,7 @@ pub struct TermHog {
     pub(crate) session_id: Option<String>,
     pub(crate) properties: serde_json::Map<String, serde_json::Value>,
     pub(crate) reporter: Option<Arc<dyn Reporter>>,
+    pub(crate) extra_root_certs: Vec<String>,
     pub(crate) fallback_size: (u16, u16),
     pub(crate) finish_timeout: Option<Duration>,
     #[cfg(any(windows, doc))]
@@ -212,6 +213,7 @@ impl TermHog {
             session_id: None,
             properties: serde_json::Map::new(),
             reporter: None,
+            extra_root_certs: Vec::new(),
             fallback_size: (80, 24),
             finish_timeout: None,
             #[cfg(any(windows, doc))]
@@ -263,6 +265,15 @@ impl TermHog {
     /// to nowhere. A closure works: `Arc::new(|d: &Diagnostic| ...)`.
     pub fn reporter(mut self, reporter: Arc<dyn Reporter>) -> TermHog {
         self.reporter = Some(reporter);
+        self
+    }
+
+    /// PEM certificates uploads trust on top of the Mozilla roots, for a
+    /// private CA or a proxy that intercepts TLS. Each call adds to the last.
+    /// They're saved with what's handed to the background uploader, so it
+    /// trusts them too.
+    pub fn extra_root_certs(mut self, pem: impl Into<String>) -> TermHog {
+        self.extra_root_certs.push(pem.into());
         self
     }
 
@@ -364,6 +375,7 @@ impl std::fmt::Debug for TermHog {
             .field("distinct_id", &self.distinct_id)
             .field("session_id", &self.session_id)
             .field("properties", &self.properties)
+            .field("extra_root_certs", &self.extra_root_certs.len())
             .field("fallback_size", &self.fallback_size);
         #[cfg(any(windows, doc))]
         f.field("executable_dir", &self.executable_dir);
