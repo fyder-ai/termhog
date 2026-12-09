@@ -25,6 +25,7 @@ use ureq::Agent;
 use ureq::tls::{Certificate, PemItem, RootCerts, TlsConfig, parse_pem};
 
 use crate::render::rrweb::Event;
+use crate::render::{Rendered, Sink, Viewport};
 use crate::util::spawn_recorder;
 use crate::{Diagnostic, Reporter};
 pub use posthog::{replay_url, replay_url_at};
@@ -97,10 +98,23 @@ pub struct Ending {
 pub enum Msg {
     /// One rrweb event to stream.
     Event(Event),
+    /// The screen's starting size, or a new one.
+    Viewport(Viewport),
     /// The recording ended: send everything, then `term_end`.
     End(Ending),
     /// Stop uploading, and send back what's still unsent.
     HandOff(Sender<Leftovers>),
+}
+
+/// A live recording renders straight to its upload thread.
+impl Sink for Sender<Msg> {
+    fn send(&mut self, rendered: Rendered) {
+        let msg = match rendered {
+            Rendered::Replay(event) => Msg::Event(event),
+            Rendered::Viewport(viewport) => Msg::Viewport(viewport),
+        };
+        let _ = Sender::send(self, msg);
+    }
 }
 
 /// What's still to be uploaded.
@@ -111,6 +125,10 @@ pub struct Leftovers {
     pub started: bool,
     /// How the command ended, once known. `term_end` is still to be sent.
     pub ending: Option<Ending>,
+    /// The size the screen started at, for `term_start`.
+    pub viewport: Option<Viewport>,
+    /// Sizes it was resized to since, each still to be sent as `term_resize`.
+    pub resizes: Vec<Viewport>,
 }
 
 impl Leftovers {
@@ -120,6 +138,18 @@ impl Leftovers {
             spool,
             started: false,
             ending: None,
+            viewport: None,
+            resizes: Vec::new(),
+        }
+    }
+
+    /// Note the screen's size: the first is where it started, the rest are
+    /// resizes.
+    pub fn viewport(&mut self, viewport: Viewport) {
+        if self.viewport.is_none() {
+            self.viewport = Some(viewport);
+        } else {
+            self.resizes.push(viewport);
         }
     }
 }
@@ -218,6 +248,11 @@ fn intake(config: &Config, shared: &Shared, rx: Receiver<Msg>) {
                     shared.wake.notify_all();
                 }
             }
+            Msg::Viewport(viewport) => {
+                if let Some(work) = &mut shared.lock().work {
+                    work.viewport(viewport);
+                }
+            }
             Msg::End(ending) => {
                 let mut state = shared.lock();
                 if let Some(work) = &mut state.work {
@@ -250,7 +285,7 @@ fn upload_loop(config: &Config, shared: &Shared, give_up_at: Option<Instant>) {
 
     let mut retry = RETRY_MIN;
     let mut next_attempt = Instant::now();
-    let ending = loop {
+    let finished = loop {
         let batch = {
             let mut state = shared.lock();
             // Sleep until the next flush, unless a full batch is waiting or
@@ -284,7 +319,7 @@ fn upload_loop(config: &Config, shared: &Shared, give_up_at: Option<Instant>) {
                 Ok(Some(batch)) => batch,
                 // Everything's sent. Stopping now leaves a hand-off nothing
                 // to take, so `term_end` is sent from here only.
-                Ok(None) if state.ended => break state.work.take().and_then(|w| w.ending),
+                Ok(None) if state.ended => break state.work.take(),
                 Ok(None) => continue,
                 Err(e) => {
                     config.report(Diagnostic::Queue(e.to_string()));
@@ -294,7 +329,17 @@ fn upload_loop(config: &Config, shared: &Shared, give_up_at: Option<Instant>) {
         };
 
         // Tried with every batch until it goes out.
-        started = started || send_start(&client, config, shared);
+        if !started {
+            let viewport = shared.lock().work.as_ref().and_then(|w| w.viewport);
+            started = send_start(&client, config, shared, viewport);
+        }
+        if started {
+            let resizes = match &mut shared.lock().work {
+                Some(work) => std::mem::take(&mut work.resizes),
+                None => Vec::new(),
+            };
+            send_resizes(&client, config, resizes);
+        }
         match posthog::send_snapshots(&client, config, &batch) {
             Ok(()) => {
                 commit(shared, &batch);
@@ -317,10 +362,14 @@ fn upload_loop(config: &Config, shared: &Shared, give_up_at: Option<Instant>) {
         }
     };
 
+    let Some(finished) = finished else {
+        return;
+    };
     if !started {
-        send_start(&client, config, shared);
+        send_start(&client, config, shared, finished.viewport);
     }
-    if let Some(ending) = ending {
+    send_resizes(&client, config, finished.resizes);
+    if let Some(ending) = finished.ending {
         let properties = json!({
             "command": config.command,
             "exit_code": ending.exit_code,
@@ -355,8 +404,16 @@ fn agent(config: &Config) -> Agent {
 
 /// Send `term_start`, which shows the recording in the replay list and links
 /// a person, noting that it went out. Returns whether it did.
-fn send_start(client: &Agent, config: &Config, shared: &Shared) -> bool {
-    let properties = json!({ "command": config.command });
+fn send_start(
+    client: &Agent,
+    config: &Config,
+    shared: &Shared,
+    viewport: Option<Viewport>,
+) -> bool {
+    let mut properties = json!({ "command": config.command });
+    if let (Some(viewport), Value::Object(properties)) = (viewport, &mut properties) {
+        properties.extend(viewport_properties(&viewport));
+    }
     let sent = analytics(client, config, "term_start", config.started_at, properties);
     if sent {
         if let Some(work) = &mut shared.lock().work {
@@ -364,6 +421,26 @@ fn send_start(client: &Agent, config: &Config, shared: &Shared) -> bool {
         }
     }
     sent
+}
+
+/// Send a `term_resize` for each resize, at the moment it happened. Like
+/// `term_end`, each is tried once.
+fn send_resizes(client: &Agent, config: &Config, resizes: Vec<Viewport>) {
+    for viewport in resizes {
+        let properties = Value::Object(viewport_properties(&viewport));
+        analytics(client, config, "term_resize", viewport.at, properties);
+    }
+}
+
+/// The screen's size in cells, and in pixels under the keys posthog-js uses
+/// for a browser's viewport.
+fn viewport_properties(viewport: &Viewport) -> serde_json::Map<String, Value> {
+    serde_json::Map::from_iter([
+        ("cols".into(), viewport.cols.into()),
+        ("rows".into(), viewport.rows.into()),
+        ("$viewport_width".into(), viewport.width.into()),
+        ("$viewport_height".into(), viewport.height.into()),
+    ])
 }
 
 /// Send an analytics event, reporting a failure. Returns whether it went out.

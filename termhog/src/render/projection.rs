@@ -111,14 +111,20 @@ impl Projector {
         id
     }
 
+    /// The player viewport's size in pixels, as `(width, height)`.
+    pub fn viewport(&self) -> (u32, u32) {
+        (self.row_width(), self.rows as u32 * self.cell_h())
+    }
+
     /// Meta event: sizes the player viewport in pixels.
     fn meta(&self, timestamp_ms: u64) -> Value {
+        let (width, height) = self.viewport();
         json!({
             "type": META,
             "data": {
                 "href": HREF,
-                "width": self.row_width(),
-                "height": self.rows as u32 * self.cell_h(),
+                "width": width,
+                "height": height,
             },
             "timestamp": timestamp_ms,
         })
